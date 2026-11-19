@@ -40,7 +40,7 @@ It reads `.env` through `python-dotenv` and picks a provider from `LLM_PROVIDER`
 |---|---|---|
 | `azure_openai` (default) | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_VERSION`, `OPEN_AI_MODEL` | `o1` |
 | `bedrock` | AWS credentials for `boto3`, `BEDROCK_MODEL` | `eu.anthropic.claude-3-7-sonnet-20250219-v1:0`, region fixed to `eu-west-1` |
-| `bedrock_openai` | AWS credentials for `boto3`, `BEDROCK_OPENAI_MODEL` | `global.openai.gpt-5.5`, via the Converse API, same `eu-west-1` client as `bedrock` |
+| `bedrock_openai` | AWS credentials for `boto3`, `BEDROCK_OPENAI_MODEL` | `global.openai.gpt-5`, via the Converse API, same `eu-west-1` client as `bedrock` |
 | `anthropic` | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | `claude-3-5-sonnet-20240620` |
 
 `invoke_llm` never raises. On failure it returns a string that starts with `ERROR:`,
