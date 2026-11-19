@@ -86,7 +86,7 @@ def parse_args() -> argparse.Namespace:
         "--provider",
         type=str,
         default="azure_openai",
-        choices=["azure_openai", "bedrock", "anthropic"],
+        choices=["azure_openai", "bedrock", "bedrock_openai", "anthropic"],
         help="LLM provider to use for analysis",
     )
     return parser.parse_args()

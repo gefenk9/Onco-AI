@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # --- Configuration ---
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "azure_openai").lower()  # "azure_openai", "bedrock", or "anthropic"
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "azure_openai").lower()  # "azure_openai", "bedrock", "bedrock_openai", or "anthropic"
 
 # Azure OpenAI Configuration
 AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY")
@@ -20,6 +20,9 @@ OPEN_AI_MODEL = os.getenv("OPEN_AI_MODEL", "o1")
 # AWS Bedrock Configuration
 AWS_REGION = os.getenv("AWS_REGION", "eu-west-1")
 BEDROCK_MODEL = os.getenv("BEDROCK_MODEL", "eu.anthropic.claude-3-7-sonnet-20250219-v1:0")
+# OpenAI models on Bedrock (provider "bedrock_openai"). They have no in-Region or EU profile,
+# so from eu-west-1 use the global cross-Region inference profile ID.
+BEDROCK_OPENAI_MODEL = os.getenv("BEDROCK_OPENAI_MODEL", "global.openai.gpt-5.5")
 
 # Anthropic Configuration
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
@@ -131,6 +134,23 @@ def invoke_llm(
                 return response_body_json["content"][0]['text']
             return f"ERROR: Could not extract LLM response content from Bedrock. Response: {response_body_json}"
 
+        elif current_provider == "bedrock_openai":
+            # Same boto3 client and AWS credentials as "bedrock", but through the Converse API,
+            # because OpenAI models on Bedrock do not accept InvokeModel. No temperature:
+            # reasoning models reject it. Reasoning counts toward maxTokens, so allow at least 16000.
+            client = get_bedrock_client()
+            response = client.converse(
+                modelId=BEDROCK_OPENAI_MODEL,
+                system=[{"text": system_prompt}],
+                messages=[{"role": "user", "content": [{"text": user_prompt_text}]}],
+                inferenceConfig={"maxTokens": max(max_tokens, 16000)},
+            )
+            content = response.get("output", {}).get("message", {}).get("content", [])
+            text = "".join(block["text"] for block in content if "text" in block)
+            if text:
+                return text
+            return f"ERROR: Could not extract LLM response content from Bedrock OpenAI. Stop reason: {response.get('stopReason')}"
+
         elif current_provider == "anthropic":
             client = get_anthropic_client()
             messages = [{"role": "user", "content": [{"type": "text", "text": user_prompt_text}]}]
@@ -149,6 +169,6 @@ def invoke_llm(
                 return text
             return f"ERROR: Could not extract LLM response content from Anthropic. Stop reason: {response.stop_reason}"
         else:
-            return f"ERROR: Unknown LLM provider '{current_provider}'. Choose 'azure_openai', 'bedrock', or 'anthropic' in LLM_PROVIDER env var."
+            return f"ERROR: Unknown LLM provider '{current_provider}'. Choose 'azure_openai', 'bedrock', 'bedrock_openai', or 'anthropic' in LLM_PROVIDER env var."
     except Exception as e:
         return f"ERROR: LLM invocation failed for provider '{current_provider}'. Exception: {e}"
