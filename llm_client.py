@@ -22,7 +22,7 @@ AWS_REGION = os.getenv("AWS_REGION", "eu-west-1")
 BEDROCK_MODEL = os.getenv("BEDROCK_MODEL", "eu.anthropic.claude-3-7-sonnet-20250219-v1:0")
 # OpenAI models on Bedrock (provider "bedrock_openai"). They have no in-Region or EU profile,
 # so from eu-west-1 use the global cross-Region inference profile ID.
-BEDROCK_OPENAI_MODEL = os.getenv("BEDROCK_OPENAI_MODEL", "global.openai.gpt-5.5")
+BEDROCK_OPENAI_MODEL = os.getenv("BEDROCK_OPENAI_MODEL", "global.openai.gpt-5.4")
 
 # Anthropic Configuration
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
