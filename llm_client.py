@@ -20,16 +20,17 @@ OPEN_AI_MODEL = os.getenv("OPEN_AI_MODEL", "o1")
 # AWS Bedrock Configuration
 AWS_REGION = os.getenv("AWS_REGION", "eu-west-1")
 BEDROCK_MODEL = os.getenv("BEDROCK_MODEL", "eu.anthropic.claude-3-7-sonnet-20250219-v1:0")
-# OpenAI models on Bedrock (provider "bedrock_openai"). They have no in-Region or EU profile,
-# so from eu-west-1 use the global cross-Region inference profile ID.
+# OpenAI models on Bedrock (provider "bedrock_openai"), through the global cross-Region
+# inference profile ID. IT enabled them for the account in il-central-1, not eu-west-1.
 BEDROCK_OPENAI_MODEL = os.getenv("BEDROCK_OPENAI_MODEL", "global.openai.gpt-5.4")
+BEDROCK_OPENAI_REGION = os.getenv("BEDROCK_OPENAI_REGION", "il-central-1")
 
 # Anthropic Configuration
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20240620")
 
 _azure_openai_client = None
-_bedrock_client = None
+_bedrock_clients = {}
 _anthropic_client = None
 
 
@@ -56,16 +57,15 @@ def get_azure_openai_client():
     return _azure_openai_client
 
 
-def get_bedrock_client():
-    """Initializes and returns a Bedrock runtime client."""
-    global _bedrock_client
-    if _bedrock_client is None:
+def get_bedrock_client(region="eu-west-1"):
+    """Initializes and returns a Bedrock runtime client for the region, one per region."""
+    if region not in _bedrock_clients:
         try:
-            _bedrock_client = boto3.client('bedrock-runtime', region_name="eu-west-1")
+            _bedrock_clients[region] = boto3.client('bedrock-runtime', region_name=region)
         except Exception as e:
             print(f"Error initializing AWS Bedrock client: {e}")
             raise
-    return _bedrock_client
+    return _bedrock_clients[region]
 
 
 def get_anthropic_client():
@@ -135,10 +135,10 @@ def invoke_llm(
             return f"ERROR: Could not extract LLM response content from Bedrock. Response: {response_body_json}"
 
         elif current_provider == "bedrock_openai":
-            # Same boto3 client and AWS credentials as "bedrock", but through the Converse API,
+            # Same AWS credentials as "bedrock", but in BEDROCK_OPENAI_REGION and through the Converse API,
             # because OpenAI models on Bedrock do not accept InvokeModel. No temperature:
             # reasoning models reject it. Reasoning counts toward maxTokens, so allow at least 16000.
-            client = get_bedrock_client()
+            client = get_bedrock_client(BEDROCK_OPENAI_REGION)
             response = client.converse(
                 modelId=BEDROCK_OPENAI_MODEL,
                 system=[{"text": system_prompt}],
