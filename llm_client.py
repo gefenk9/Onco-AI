@@ -29,6 +29,19 @@ BEDROCK_OPENAI_REGION = os.getenv("BEDROCK_OPENAI_REGION", "il-central-1")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20240620")
 
+# The same settings for every provider, so runs on different models compare fairly:
+# no temperature (reasoning models reject it, so every model runs at its default)
+# and at least MIN_TOKENS (reasoning counts toward the limit). The temperature argument is ignored.
+MIN_TOKENS = 16000
+
+# The model each provider calls, to label results
+MODELS = {
+    "azure_openai": OPEN_AI_MODEL,
+    "bedrock": BEDROCK_MODEL,
+    "bedrock_openai": BEDROCK_OPENAI_MODEL,
+    "anthropic": ANTHROPIC_MODEL,
+}
+
 _azure_openai_client = None
 _bedrock_clients = {}
 _anthropic_client = None
@@ -103,7 +116,7 @@ def invoke_llm(
             messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt_text}]  # type: ignore
 
             response = client.chat.completions.create(
-                model=OPEN_AI_MODEL, messages=messages, max_completion_tokens=max_tokens  # type: ignore
+                model=OPEN_AI_MODEL, messages=messages, max_completion_tokens=max(max_tokens, MIN_TOKENS)  # type: ignore
             )
 
             if response.choices and len(response.choices) > 0 and response.choices[0].message.content:
@@ -116,8 +129,7 @@ def invoke_llm(
             request_body = {
                 "system": system_prompt,
                 "anthropic_version": "bedrock-2023-05-31",
-                "max_tokens": max_tokens,
-                "temperature": temperature,
+                "max_tokens": max(max_tokens, MIN_TOKENS),
                 "messages": messages,
             }
             response = client.invoke_model(
@@ -143,7 +155,7 @@ def invoke_llm(
                 modelId=BEDROCK_OPENAI_MODEL,
                 system=[{"text": system_prompt}],
                 messages=[{"role": "user", "content": [{"text": user_prompt_text}]}],
-                inferenceConfig={"maxTokens": max(max_tokens, 16000)},
+                inferenceConfig={"maxTokens": max(max_tokens, MIN_TOKENS)},
             )
             content = response.get("output", {}).get("message", {}).get("content", [])
             text = "".join(block["text"] for block in content if "text" in block)
@@ -162,7 +174,7 @@ def invoke_llm(
                 model=ANTHROPIC_MODEL,
                 system=system_prompt,
                 messages=messages,  # type: ignore
-                max_tokens=max(max_tokens, 16000),
+                max_tokens=max(max_tokens, MIN_TOKENS),
             )
             text = "".join(block.text for block in response.content if block.type == "text")
             if text:
