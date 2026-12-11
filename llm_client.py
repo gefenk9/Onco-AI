@@ -19,7 +19,7 @@ OPEN_AI_MODEL = os.getenv("OPEN_AI_MODEL", "o1")
 
 # AWS Bedrock Configuration
 AWS_REGION = os.getenv("AWS_REGION", "eu-west-1")
-BEDROCK_MODEL = os.getenv("BEDROCK_MODEL", "eu.anthropic.claude-3-7-sonnet-20250219-v1:0")
+BEDROCK_MODEL = os.getenv("BEDROCK_MODEL", "eu.anthropic.claude-sonnet-4-6")
 # OpenAI models on Bedrock (provider "bedrock_openai"), through the global cross-Region
 # inference profile ID. IT enabled them for the account in il-central-1, not eu-west-1.
 BEDROCK_OPENAI_MODEL = os.getenv("BEDROCK_OPENAI_MODEL", "global.openai.gpt-5.4")

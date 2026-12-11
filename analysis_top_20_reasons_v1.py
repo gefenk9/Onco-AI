@@ -90,7 +90,7 @@ def parse_args() -> argparse.Namespace:
         "--provider",
         type=str,
         nargs="+",
-        default=["azure_openai"],
+        default=["bedrock", "bedrock_openai"],
         choices=sorted(MODELS),
         help="LLM provider(s) to use; several run one after another into the same output files",
     )
