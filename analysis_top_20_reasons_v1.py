@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from llm_client import invoke_llm
+from llm_client import MODELS, invoke_llm
 
 
 # Rate limiting configuration
@@ -45,11 +45,13 @@ INPUT_CSV_PATH = "./cases.csv"
 TREATMENT_CHEMO_IMMUNO = "Chemo + immuno"
 TREATMENT_IMMUNO_ONLY = "immuno only"
 TREATMENT_IMMUNO_CHEMO_REDUCED = "Immuno + chemo reduce dose"
-OUTPUT_FIELDS = ["PatId", "treatment_type"] + [f"reason_{n}" for n in range(1, REASON_COUNT + 1)] + ["שגיאה"]
+OUTPUT_FIELDS = ["provider", "model", "PatId", "treatment_type"] + [f"reason_{n}" for n in range(1, REASON_COUNT + 1)] + ["שגיאה"]
 UNCATEGORIZED_CSV_PATH = "./uncategorized.csv"
 OUTPUT_CSV_PATH = "./analysis_v1_results.csv"
 NOT_IN_TOP_20_CSV_PATH = "./not_in_top_20.csv"
 ANONYMOUS_CSV_PATH = "./analysis_v1_results_anonymous.csv"
+# [provider, model] of the model running now. Every output row starts with it.
+MODEL_TAG: list[str] = []
 
 # Hebrew system prompt for patient classification
 SYSTEM_PROMPT = (
@@ -62,6 +64,8 @@ SYSTEM_PROMPT = (
     "3. אימונותרפיה וכימותרפיה במינון מופחת "
     "אם הכימותרפיה ניתנה או הומלצה במינון מופחת, בחר בסוג 3. "
     "בנוסף, ציין 4 סיבות שבגללן נבחר סוג הטיפול, מהמשמעותית ביותר ועד הפחות משמעותית. "
+    "כל סיבה היא שיקול קליני לבחירה (למשל PD-L1, מצב תפקודי, גיל, מחלות רקע, עומס מחלה, מוטציה), "
+    "ולא שם התרופה או המשטר. "
     "כל סיבה בעד 3 מילים. "
     "אם אינך יכול לקבוע את סוג הטיפול או סיבה, כתוב 'לא ברור' במקומם, "
     "והסבר בשורת 'שגיאה' מה לא היה ברור. "
@@ -85,9 +89,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--provider",
         type=str,
-        default="azure_openai",
-        choices=["azure_openai", "bedrock", "bedrock_openai", "anthropic"],
-        help="LLM provider to use for analysis",
+        nargs="+",
+        default=["azure_openai"],
+        choices=sorted(MODELS),
+        help="LLM provider(s) to use; several run one after another into the same output files",
     )
     return parser.parse_args()
 
@@ -144,16 +149,13 @@ def write_uncategorized_patient(pat_id: str, original_response: str, normalized_
             pass
 
         with open(UNCATEGORIZED_CSV_PATH, "a", newline="", encoding="utf-8") as csvfile:
-            fieldnames = ["PatId", "original_response", "normalized_as"]
-            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+            writer = csv.writer(csvfile)
 
             # Write header if file doesn't exist
             if not file_exists:
-                writer.writeheader()
+                writer.writerow(["provider", "model", "PatId", "original_response", "normalized_as"])
 
-            writer.writerow(
-                {"PatId": pat_id, "original_response": original_response, "normalized_as": normalized_as}
-            )
+            writer.writerow(MODEL_TAG + [pat_id, original_response, normalized_as])
     except Exception as e:
         print(f"  ERROR: Failed to write to uncategorized.csv: {e}")
 
@@ -182,7 +184,7 @@ def save_patient_result(pat_id: str, treatment_type: str, reasons: list[str], er
     """Save patient result to output CSV file incrementally."""
     try:
         with open(OUTPUT_CSV_PATH, "a", newline="", encoding="utf-8") as csvfile:
-            csv.writer(csvfile).writerow([pat_id, treatment_type] + reasons + [error])
+            csv.writer(csvfile).writerow(MODEL_TAG + [pat_id, treatment_type] + reasons + [error])
     except Exception as e:
         print(f"  ERROR: Failed to write patient result: {e}")
 
@@ -449,10 +451,12 @@ def create_not_in_top_20_csv(
         # Create set of top reason names for faster lookup
         top_reason_names = {tr.reason_name for tr in top_reasons}
 
-        with open(NOT_IN_TOP_20_CSV_PATH, "w", newline="", encoding="utf-8") as csvfile:
-            fieldnames = ["PatId", "primary_reason", "exclusion_reason"]
-            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-            writer.writeheader()
+        # Append, so each model's rows follow the last one's
+        new_file = not Path(NOT_IN_TOP_20_CSV_PATH).exists()
+        with open(NOT_IN_TOP_20_CSV_PATH, "a", newline="", encoding="utf-8") as csvfile:
+            writer = csv.writer(csvfile)
+            if new_file:
+                writer.writerow(["provider", "model", "PatId", "primary_reason", "exclusion_reason"])
 
             excluded_count = 0
             for patient_reason in all_patient_reasons:
@@ -469,13 +473,7 @@ def create_not_in_top_20_csv(
                     else:
                         exclusion_reason = "No top reasons identified"
 
-                    writer.writerow(
-                        {
-                            "PatId": patient_reason.pat_id,
-                            "primary_reason": patient_reason.reason_text,
-                            "exclusion_reason": exclusion_reason,
-                        }
-                    )
+                    writer.writerow(MODEL_TAG + [patient_reason.pat_id, patient_reason.reason_text, exclusion_reason])
                     excluded_count += 1
 
         print(f"Created {NOT_IN_TOP_20_CSV_PATH} with {excluded_count} excluded patients")
@@ -498,7 +496,7 @@ def append_top_20_reasons_to_output(top_reasons: list[TopReason]) -> None:
 
             for i, top_reason in enumerate(top_reasons, 1):
                 writer.writerow(
-                    [
+                    MODEL_TAG + [
                         f"TOP_REASON_{i}",
                         top_reason.reason_name,
                         top_reason.patient_count,
@@ -558,7 +556,7 @@ def append_top_20_by_treatment(
             # ponytail: a reason the model left out or reworded keeps its own name
             top = Counter(groups.get(r, r) for r in items).most_common(20)
             print(f"  {label}: " + ", ".join(f"{name} ({count})" for name, count in top))
-            rows.append([f"TOP_20 {label}: {treatment}"] + [f"{name} ({count})" for name, count in top])
+            rows.append(MODEL_TAG + [f"TOP_20 {label}: {treatment}"] + [f"{name} ({count})" for name, count in top])
     try:
         with open(OUTPUT_CSV_PATH, "a", newline="", encoding="utf-8") as csvfile:
             csv.writer(csvfile).writerows(all_rows + main_rows)
@@ -569,20 +567,30 @@ def append_top_20_by_treatment(
 
 def write_anonymous_csv() -> None:
     """
-    Copy the output CSV without the PatId column. Patient rows go in random order,
-    so nobody can match them back to cases.csv by position. The overall top 20
+    Copy the output CSV with a case number in place of PatId. Case numbers come in random order,
+    so nobody can match them back to cases.csv by position, but one patient keeps the same number
+    under every model, so the models can be compared patient by patient. The overall top 20
     explanations may name patients, so the copy leaves them out.
     """
     try:
         with open(OUTPUT_CSV_PATH, "r", newline="", encoding="utf-8") as csvfile:
             header, *rows = list(csv.reader(csvfile))
-        patients = [row[1:] for row in rows if not row[0].startswith("TOP_")]
-        random.shuffle(patients)
-        tops = [row[:3] if row[0].startswith("TOP_REASON_") else row for row in rows if row[0].startswith("TOP_")]
+        ids = list(dict.fromkeys(row[2] for row in rows if not row[2].startswith("TOP_")))
+        random.shuffle(ids)
+        case_no = {pat_id: n for n, pat_id in enumerate(ids, 1)}
+        out = []
+        for tag in dict.fromkeys(tuple(row[:2]) for row in rows):
+            mine = [row for row in rows if tuple(row[:2]) == tag]
+            patients = sorted(
+                (row[:2] + [case_no[row[2]]] + row[3:] for row in mine if not row[2].startswith("TOP_")),
+                key=lambda row: row[2],
+            )
+            tops = [row[:5] if row[2].startswith("TOP_REASON_") else row for row in mine if row[2].startswith("TOP_")]
+            out += patients + tops
         with open(ANONYMOUS_CSV_PATH, "w", newline="", encoding="utf-8") as csvfile:
             writer = csv.writer(csvfile)
-            writer.writerow(header[1:])
-            writer.writerows(patients + tops)
+            writer.writerow(["provider", "model", "case_no"] + header[3:])
+            writer.writerows(out)
         print(f"Created {ANONYMOUS_CSV_PATH} without patient IDs")
     except Exception as e:
         print(f"ERROR: Failed to create anonymous CSV: {e}")
@@ -625,9 +633,6 @@ def validate_patient_count_totals(
 def main() -> None:
     """Main entry point for the script."""
     args = parse_args()
-
-    # Print selected provider
-    print(f"LLM Provider: {args.provider}")
     print("--- Analysis Top 20 Treatment Reasons v1 ---")
 
     # Read and validate CSV
@@ -639,6 +644,16 @@ def main() -> None:
     # Initialize output CSV file with headers
     initialize_output_csv()
 
+    for provider in args.provider:
+        MODEL_TAG[:] = [provider, MODELS[provider]]
+        print(f"\n===== LLM Provider: {provider}, model: {MODELS[provider]} =====")
+        run_model(provider, patients)
+
+    write_anonymous_csv()
+
+
+def run_model(provider: str, patients: list[dict[str, str]]) -> None:
+    """Classify every patient with one model and append its rows and top 20 sets to the output files."""
     # Collect all patient reasons for top-20 analysis
     all_patient_reasons: list[PatientReason] = []
     # (treatment type, reason) for each of each patient's reasons, for the top 20 per treatment type
@@ -660,7 +675,7 @@ def main() -> None:
     # Process each patient
     for i, patient in enumerate(patients, 1):
         # Apply rate limiting delay (not before first patient)
-        if i > 1 and args.provider != "anthropic":
+        if i > 1 and provider != "anthropic":
             print(f"\n--- Waiting {REQUEST_DELAY_SECONDS} seconds before next patient... ---")
             for remaining in range(REQUEST_DELAY_SECONDS, 0, -1):
                 print(f"  {remaining} seconds remaining...", end="\r")
@@ -680,7 +695,7 @@ def main() -> None:
             current_disease=current_disease,
             summary_conclusions=summary_conclusions,
             recommendations=recommendations,
-            provider=args.provider,
+            provider=provider,
         )
 
         # Handle LLM API errors
@@ -691,7 +706,7 @@ def main() -> None:
             treatment_type, reasons, error = parse_llm_response(pat_id, llm_response)
             if not reasons_ok(reasons):
                 print(f"  Reasons missing or over {MAX_REASON_WORDS} words, asking to sum them up...")
-                reasons, reasons_error = fix_reasons(llm_response, reasons, args.provider)
+                reasons, reasons_error = fix_reasons(llm_response, reasons, provider)
                 error = "; ".join(e for e in (error, reasons_error) if e)
             print(f"  Reasons: {reasons}")
 
@@ -731,7 +746,7 @@ def main() -> None:
     # Second LLM call: Select top 20 reasons
     if all_patient_reasons:
         print("\n--- Selecting Top 20 Reasons ---")
-        top_20_response = select_top_20_reasons(all_patient_reasons, args.provider)
+        top_20_response = select_top_20_reasons(all_patient_reasons, provider)
         print("\nTop 20 Reasons Response:")
         print(top_20_response)
 
@@ -745,11 +760,9 @@ def main() -> None:
         # Append top-20 reasons to output CSV
         append_top_20_reasons_to_output(top_reasons)
 
-        append_top_20_by_treatment(patient_results, main_results, args.provider)
+        append_top_20_by_treatment(patient_results, main_results, provider)
     else:
         print("\nWARNING: No patient reasons collected, skipping top-20 analysis")
-
-    write_anonymous_csv()
 
 
 if __name__ == "__main__":

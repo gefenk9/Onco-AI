@@ -43,6 +43,11 @@ It reads `.env` through `python-dotenv` and picks a provider from `LLM_PROVIDER`
 | `bedrock_openai` | AWS credentials for `boto3`, `BEDROCK_OPENAI_MODEL`, `BEDROCK_OPENAI_REGION` | `global.openai.gpt-5.4`, via the Converse API, region `il-central-1` (where IT enabled the model) |
 | `anthropic` | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | `claude-3-5-sonnet-20240620` |
 
+Every provider gets the same settings, so runs on different models compare fairly:
+no temperature (reasoning models reject it, so each model runs at its default; the
+`temperature` argument is ignored) and at least `MIN_TOKENS` = 16000 output tokens.
+`MODELS` maps each provider to the model it calls.
+
 `invoke_llm` never raises. On failure it returns a string that starts with `ERROR:`,
 and callers check for that prefix.
 
@@ -68,7 +73,7 @@ Run each from the repo root: `python <script>`. All paths are relative.
 
 | Script | What it does | Writes |
 |---|---|---|
-| `analysis_top_20_reasons_v1.py --provider {azure_openai,bedrock,anthropic}` | Newest (Feb 2026). For each patient, asks for one of three treatments (chemo + immuno, immuno only, immuno + reduced-dose chemo) and four reasons of up to three words, most important first, or `לא ברור` with the cause in the `שגיאה` column. A second call picks the top 20 main reasons across all patients. At the end, two sets of rows list the 20 most common reasons per treatment type: one over all four reasons, one over the most important reason only. Checks that counts add up. Each run first renames the last run's files to `<name>.<timestamp>.csv`. At the end, writes a copy of the results without patient IDs, with patient rows in random order. | `analysis_v1_results.csv`, `analysis_v1_results_anonymous.csv`, `uncategorized.csv`, `not_in_top_20.csv` |
+| `analysis_top_20_reasons_v1.py --provider PROVIDER [PROVIDER ...]` | Newest (Feb 2026). Runs each named provider in turn (for example `--provider bedrock bedrock_openai`), into the same files; every row starts with `provider` and `model`. For each patient, asks for one of three treatments (chemo + immuno, immuno only, immuno + reduced-dose chemo) and four reasons of up to three words, most important first, each a clinical consideration rather than a drug or regimen name, or `לא ברור` with the cause in the `שגיאה` column. A second call picks the top 20 main reasons across all patients. At the end, two sets of rows list the 20 most common reasons per treatment type: one over all four reasons, one over the most important reason only. Checks that counts add up. Each run first renames the last run's files to `<name>.<timestamp>.csv`. At the end, writes a copy of the results with a random `case_no` in place of `PatId`; one patient has the same `case_no` under every model. | `analysis_v1_results.csv`, `analysis_v1_results_anonymous.csv`, `uncategorized.csv`, `not_in_top_20.csv` |
 | `analysis_per_case_2.py` | For each patient, the treatment type and a percentage weight for each reason in a fixed list (`ALL_REASONS`). | `analysis_per_case_2.csv` |
 | `analysis_per_case.py` | Older version: treatment type and four main reasons per patient. | `analysis_per_case.csv` |
 | `cases_to_patient_class.py` | Extracts structured fields (cancer type, age, PD-L1, ECOG status, illnesses, dose change, and so on) as JSON per patient, then prints 14 group analyses. | stdout and `cases_to_patient_class_output.txt` |
