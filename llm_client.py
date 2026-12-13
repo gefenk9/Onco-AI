@@ -1,6 +1,7 @@
 import os
 import json
 import boto3
+from botocore.config import Config
 from openai import AzureOpenAI
 import anthropic
 from dotenv import load_dotenv
@@ -74,7 +75,10 @@ def get_bedrock_client(region="eu-west-1"):
     """Initializes and returns a Bedrock runtime client for the region, one per region."""
     if region not in _bedrock_clients:
         try:
-            _bedrock_clients[region] = boto3.client('bedrock-runtime', region_name=region)
+            _bedrock_clients[region] = boto3.client(
+                # Long answers (the top 20 lists) can take minutes; the default 60 second wait cuts them off
+                'bedrock-runtime', region_name=region, config=Config(read_timeout=600)
+            )
         except Exception as e:
             print(f"Error initializing AWS Bedrock client: {e}")
             raise

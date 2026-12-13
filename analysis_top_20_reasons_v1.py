@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Analysis Top 20 Treatment Reasons v1 - Classify patients into 3 treatment types and identify top 20 reasons for treatment decisions."""
+"""Analysis Top 20 Treatment Reasons v1 - Classify patients into the 3 study treatment types (or chemo only) and identify top 20 reasons for treatment decisions."""
 
 import argparse
 import csv
@@ -45,6 +45,9 @@ INPUT_CSV_PATH = "./cases.csv"
 TREATMENT_CHEMO_IMMUNO = "Chemo + immuno"
 TREATMENT_IMMUNO_ONLY = "immuno only"
 TREATMENT_IMMUNO_CHEMO_REDUCED = "Immuno + chemo reduce dose"
+TREATMENT_CHEMO_ONLY = "Chemo only"
+# The three treatments the study is about. Chemo only and unclear patients fall outside it.
+STUDY_TREATMENTS = (TREATMENT_CHEMO_IMMUNO, TREATMENT_IMMUNO_ONLY, TREATMENT_IMMUNO_CHEMO_REDUCED)
 OUTPUT_FIELDS = ["provider", "model", "PatId", "treatment_type"] + [f"reason_{n}" for n in range(1, REASON_COUNT + 1)] + ["שגיאה"]
 UNCATEGORIZED_CSV_PATH = "./uncategorized.csv"
 OUTPUT_CSV_PATH = "./analysis_v1_results.csv"
@@ -58,20 +61,23 @@ SYSTEM_PROMPT = (
     "אתה רופא אונקולוג מומחה. עליך לבחון תיק מטופל ולקבוע את סוג הטיפול שהמטופל קיבל "
     "על סמך NCCN וESMO גידלינים. "
     "התבסס אך ורק על הטקסט של המטופל הזה. "
-    "עליך להבחין בין שלושה סוגי טיפול בלבד: "
+    "עליך להבחין בין ארבעה סוגי טיפול בלבד: "
     "1. כימותרפיה ואימונותרפיה "
     "2. אימונותרפיה בלבד "
     "3. אימונותרפיה וכימותרפיה במינון מופחת "
+    "4. כימותרפיה בלבד "
     "אם הכימותרפיה ניתנה או הומלצה במינון מופחת, בחר בסוג 3. "
+    "אם המטופל קיבל או הומלץ לו כימותרפיה ללא אימונותרפיה, בחר בסוג 4. "
     "בנוסף, ציין 4 סיבות שבגללן נבחר סוג הטיפול, מהמשמעותית ביותר ועד הפחות משמעותית. "
     "כל סיבה היא שיקול קליני לבחירה (למשל PD-L1, מצב תפקודי, גיל, מחלות רקע, עומס מחלה, מוטציה), "
     "ולא שם התרופה או המשטר. "
     "כל סיבה בעד 3 מילים. "
-    "אם אינך יכול לקבוע את סוג הטיפול או סיבה, כתוב 'לא ברור' במקומם, "
+    "אם אינך יכול לקבוע את סוג הטיפול או סיבה, או שהטיפול אינו אחד מארבעת הסוגים "
+    "(למשל קרינה, ניתוח, טרם הוחלט), כתוב 'לא ברור' במקומם, "
     "והסבר בשורת 'שגיאה' מה לא היה ברור. "
     "ענה בעברית בלבד.\n"
     "פורמט התשובה:\n"
-    "סוג טיפול: [אחד משלושת הסוגים, או לא ברור]\n"
+    "סוג טיפול: [אחד מארבעת הסוגים, או לא ברור]\n"
     "סיבה 1: [הסיבה המשמעותית ביותר]\n"
     "סיבה 2: [סיבה]\n"
     "סיבה 3: [סיבה]\n"
@@ -200,13 +206,15 @@ def normalize_treatment_type(raw_treatment: str) -> str:
     raw = raw_treatment.lower().strip()
     if not raw or UNCLEAR in raw:
         return UNCLEAR
+    if ("כימו" in raw or "chemo" in raw) and "אימונו" not in raw and "immuno" not in raw:
+        return TREATMENT_CHEMO_ONLY
     if "מופחת" in raw or "reduce" in raw:
         return TREATMENT_IMMUNO_CHEMO_REDUCED
     if "בלבד" in raw or "only" in raw or raw.startswith("רק "):
         return TREATMENT_IMMUNO_ONLY
     if ("כימו" in raw or "chemo" in raw) and ("אימונו" in raw or "immuno" in raw):
         return TREATMENT_CHEMO_IMMUNO
-    by_number = {"1": TREATMENT_CHEMO_IMMUNO, "2": TREATMENT_IMMUNO_ONLY, "3": TREATMENT_IMMUNO_CHEMO_REDUCED}
+    by_number = {"1": TREATMENT_CHEMO_IMMUNO, "2": TREATMENT_IMMUNO_ONLY, "3": TREATMENT_IMMUNO_CHEMO_REDUCED, "4": TREATMENT_CHEMO_ONLY}
     return by_number.get(raw[0], raw_treatment)
 
 
@@ -229,7 +237,7 @@ def parse_llm_response(pat_id: str, llm_response: str) -> tuple[str, list[str], 
     """
     Parse LLM response into (treatment_type, reasons, error).
 
-    A treatment type that is not one of the three becomes 'לא ברור', with the
+    A treatment type that is not one of the four becomes 'לא ברור', with the
     model's answer in error and a row in uncategorized.csv.
     """
     raw_treatment_type = ""
@@ -244,10 +252,10 @@ def parse_llm_response(pat_id: str, llm_response: str) -> tuple[str, list[str], 
             error = value.strip()
 
     treatment_type = normalize_treatment_type(raw_treatment_type)
-    if treatment_type not in (TREATMENT_CHEMO_IMMUNO, TREATMENT_IMMUNO_ONLY, TREATMENT_IMMUNO_CHEMO_REDUCED, UNCLEAR):
-        print(f"  WARNING: Treatment type '{raw_treatment_type}' is not one of the three types")
+    if treatment_type not in STUDY_TREATMENTS + (TREATMENT_CHEMO_ONLY, UNCLEAR):
+        print(f"  WARNING: Treatment type '{raw_treatment_type}' is not one of the four types")
         write_uncategorized_patient(pat_id, llm_response, UNCLEAR)
-        error = error or f"סוג הטיפול שהמודל כתב אינו אחד משלושת הסוגים: {raw_treatment_type}"
+        error = error or f"סוג הטיפול שהמודל כתב אינו אחד מארבעת הסוגים: {raw_treatment_type}"
         treatment_type = UNCLEAR
     reasons = parse_reasons(llm_response)
     if (treatment_type == UNCLEAR or UNCLEAR in reasons) and not error:
@@ -336,9 +344,8 @@ def select_top_20_reasons(patient_reasons: list[PatientReason], provider: str) -
     reasons and explain decisions.
     """
     # Build prompt with all patient reasons
-    reasons_text = "\n".join(
-        [f"{i+1}. [PatId: {r.pat_id}] {r.reason_text}" for i, r in enumerate(patient_reasons)]
-    )
+    # The model needs only the reasons, not who they belong to
+    reasons_text = "\n".join(r.reason_text for r in patient_reasons)
 
     # Hebrew prompt for top-20 selection
     system_prompt = (
@@ -346,13 +353,9 @@ def select_top_20_reasons(patient_reasons: list[PatientReason], provider: str) -
         "להלן רשימה של סיבות שנתנו על ידי רופאים עבור כל מטופל. "
         "עליך לבחור את 20 הסיבות העיקריות ביותר שהשפיעו על החלטות הטיפול. "
         "עליך למזג סיבות דומות לקטגוריות אחתות ולהסביר את ההחלטות שלך. "
-        "פורמט התשובה:"
-        "לכל סיבה, ציין:"
-        "1. מספר סידורי (1-20)"
-        "2. שם הסיבה"
-        "3. כמות מטופלים שהשתמשו בסיבה זו"
-        "4. הסבר למו נכללה ברשימת ה-20"
-        "ענה בעברית בלבד."
+        "ענה בעברית בלבד, ב-20 שורות בדיוק, שורה לכל סיבה, מהנפוצה ביותר, "
+        "ללא כותרות, ללא מספור וללא הדגשות, בפורמט: "
+        "שם הסיבה | מספר המטופלים | הסבר קצר למה נכללה"
     )
 
     user_prompt = (
@@ -381,58 +384,15 @@ def parse_top_20_response(llm_response: str) -> list[TopReason]:
     Handles cases where LLM returns fewer than 20 reasons.
     """
     top_reasons: list[TopReason] = []
-    lines = llm_response.strip().split("\n")
-
-    current_reason: dict[str, str] = {}
-    reason_number = None
-
-    for line in lines:
-        line = line.strip()
-
-        # Check for numbered reason pattern (e.g., "1." or "1)" or "1.")
-        # Match patterns like: "1.", "1)", "1." with various delimiters
-        reason_match = re.match(r"^(\d+)[\.)]\s*(.+)$", line)
-        if reason_match:
-            # Save previous reason if exists
-            if current_reason and "name" in current_reason:
-                top_reasons.append(
-                    TopReason(
-                        reason_name=current_reason.get("name", ""),
-                        patient_count=current_reason.get("count", "0"),
-                        explanation=current_reason.get("explanation", ""),
-                    )
-                )
-
-            # Start new reason
-            reason_number = reason_match.group(1)
-            current_reason = {"name": reason_match.group(2).strip()}
-
-        # Check for patient count patterns
-        elif current_reason:
-            # Look for "כמות מטופלים" (number of patients) or "מספר" (number)
-            if "כמות מטופלים" in line or "מטופלים:" in line or "חולים:" in line:
-                parts = re.split(r"[:：]", line, 1)
-                if len(parts) > 1:
-                    current_reason["count"] = parts[1].strip()
-
-            # Check for explanation patterns
-            elif "הסבר" in line or "כי" in line:
-                # Extract text after the explanation marker
-                parts = re.split(r"[:：]", line, 1)
-                if len(parts) > 1:
-                    explanation_text = parts[1].strip()
-                    # Append to existing explanation or create new
-                    current_reason["explanation"] = current_reason.get("explanation", "") + " " + explanation_text
-
-    # Save last reason if exists
-    if current_reason and "name" in current_reason:
-        top_reasons.append(
-            TopReason(
-                reason_name=current_reason.get("name", ""),
-                patient_count=current_reason.get("count", "0"),
-                explanation=current_reason.get("explanation", ""),
-            )
-        )
+    for line in llm_response.splitlines():
+        # Lines look like "name | count | explanation". Models still add Markdown or numbers now and then.
+        parts = [p.strip(" *#`") for p in line.split("|")]
+        if len(parts) < 2 or not re.search(r"\d", parts[1]):
+            continue  # a heading, a table border, or text around the list
+        name = re.sub(r"^\s*\d+\s*[.)]\s*", "", parts[0]).strip(" *#`")
+        if name:
+            count = re.search(r"\d+", parts[1]).group()
+            top_reasons.append(TopReason(reason_name=name, patient_count=count, explanation=" | ".join(parts[2:])))
 
     print(f"Parsed {len(top_reasons)} top reasons from LLM response")
     return top_reasons
@@ -545,7 +505,7 @@ def append_top_20_by_treatment(
     Both sets share one grouping of similar reasons per treatment type.
     """
     all_rows, main_rows = [], []
-    for treatment in (TREATMENT_CHEMO_IMMUNO, TREATMENT_IMMUNO_ONLY, TREATMENT_IMMUNO_CHEMO_REDUCED):
+    for treatment in STUDY_TREATMENTS:
         reasons = [r for t, r in patient_results if t == treatment and r]
         if not reasons:
             continue
@@ -575,6 +535,7 @@ def write_anonymous_csv() -> None:
     try:
         with open(OUTPUT_CSV_PATH, "r", newline="", encoding="utf-8") as csvfile:
             header, *rows = list(csv.reader(csvfile))
+        rows = [row for row in rows if row[0] != "OUT_OF_STUDY"]
         ids = list(dict.fromkeys(row[2] for row in rows if not row[2].startswith("TOP_")))
         random.shuffle(ids)
         case_no = {pat_id: n for n, pat_id in enumerate(ids, 1)}
@@ -649,7 +610,36 @@ def main() -> None:
         print(f"\n===== LLM Provider: {provider}, model: {MODELS[provider]} =====")
         run_model(provider, patients)
 
+    write_out_of_study_rows()
     write_anonymous_csv()
+
+
+def write_out_of_study_rows() -> None:
+    """
+    Append one OUT_OF_STUDY row per patient that any model put in chemo only or unclear,
+    with each model's answer and note, for an oncologist to review. Only the file with
+    PatIds gets these rows.
+    """
+    try:
+        with open(OUTPUT_CSV_PATH, "r", newline="", encoding="utf-8") as csvfile:
+            rows = list(csv.reader(csvfile))[1:]
+        flagged: dict[str, list[list[str]]] = {}
+        for row in rows:
+            if not row[2].startswith("TOP_") and row[3] in (TREATMENT_CHEMO_ONLY, UNCLEAR):
+                flagged.setdefault(row[2], []).append(row)
+        with open(OUTPUT_CSV_PATH, "a", newline="", encoding="utf-8") as csvfile:
+            writer = csv.writer(csvfile)
+            for pat_id, mine in flagged.items():
+                answers = [row for row in rows if row[2] == pat_id]
+                writer.writerow(
+                    ["OUT_OF_STUDY", ", ".join(row[0] for row in mine), pat_id,
+                     " | ".join(f"{row[0]}: {row[3]}" for row in answers)]
+                    + [""] * REASON_COUNT
+                    + [" | ".join(f"{row[0]}: {row[-1]}" for row in answers if row[-1])]
+                )
+        print(f"Listed {len(flagged)} patients that may fall outside the study (OUT_OF_STUDY rows)")
+    except Exception as e:
+        print(f"ERROR: Failed to list patients outside the study: {e}")
 
 
 def run_model(provider: str, patients: list[dict[str, str]]) -> None:
@@ -666,6 +656,7 @@ def run_model(provider: str, patients: list[dict[str, str]]) -> None:
         TREATMENT_CHEMO_IMMUNO: 0,
         TREATMENT_IMMUNO_ONLY: 0,
         TREATMENT_IMMUNO_CHEMO_REDUCED: 0,
+        TREATMENT_CHEMO_ONLY: 0,
         UNCLEAR: 0,
     }
 
@@ -713,7 +704,8 @@ def run_model(provider: str, patients: list[dict[str, str]]) -> None:
         save_patient_result(pat_id, treatment_type, reasons, error)
         treatment_counts[treatment_type] += 1
         # The overall top 20 step works on each patient's most important reason
-        all_patient_reasons.append(PatientReason(pat_id=pat_id, reason_text=reasons[0]))
+        if treatment_type in STUDY_TREATMENTS and reasons[0] != UNCLEAR:
+            all_patient_reasons.append(PatientReason(pat_id=pat_id, reason_text=reasons[0]))
         patient_results += [(treatment_type, r) for r in reasons if r != UNCLEAR]
         if reasons[0] != UNCLEAR:
             main_results.append((treatment_type, reasons[0]))
@@ -721,16 +713,7 @@ def run_model(provider: str, patients: list[dict[str, str]]) -> None:
     # Print count of total reasons collected
     print(f"\n--- Summary ---")
     print(f"Total patients processed: {len(patients)}")
-    print(f"Total reasons collected: {len(all_patient_reasons)}")
-
-    # Verify count matches
-    if len(all_patient_reasons) != len(patients):
-        print(
-            f"WARNING: Mismatch between patients processed ({len(patients)}) "
-            f"and reasons collected ({len(all_patient_reasons)})"
-        )
-    else:
-        print("Reasons count matches patients processed")
+    print(f"Main reasons collected for the overall top 20 (study treatments only): {len(all_patient_reasons)}")
 
     # Validate patient count totals by treatment type
     validate_patient_count_totals(treatment_counts, len(patients))
@@ -746,6 +729,8 @@ def run_model(provider: str, patients: list[dict[str, str]]) -> None:
     # Second LLM call: Select top 20 reasons
     if all_patient_reasons:
         print("\n--- Selecting Top 20 Reasons ---")
+        if provider != "anthropic":
+            time.sleep(REQUEST_DELAY_SECONDS)
         top_20_response = select_top_20_reasons(all_patient_reasons, provider)
         print("\nTop 20 Reasons Response:")
         print(top_20_response)
@@ -757,8 +742,11 @@ def run_model(provider: str, patients: list[dict[str, str]]) -> None:
         # Create not_in_top_20.csv for excluded reasons
         create_not_in_top_20_csv(all_patient_reasons, top_reasons)
 
-        # Append top-20 reasons to output CSV
+        # Append top-20 reasons to output CSV, or say in the file why there are none
         append_top_20_reasons_to_output(top_reasons)
+        if not top_reasons:
+            print("ERROR: Could not read the overall top 20 list from the model's answer")
+            save_patient_result("TOP_REASON_ERROR", top_20_response[:500], [], "")
 
         append_top_20_by_treatment(patient_results, main_results, provider)
     else:
